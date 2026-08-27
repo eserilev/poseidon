@@ -11,6 +11,7 @@
 //!   poseidon compile <path>          write the signed effective table
 //!   poseidon report [path]           write the HTML dashboard
 //!   poseidon check '<command>'
+//!   poseidon why                     full detail of the last ask or deny
 //!   poseidon clear-taint <session>
 
 use poseidon::judge::judge;
@@ -94,6 +95,20 @@ fn main() {
             let judgment = judge(&parse_bash(command), &policy, false);
             println!("{}", serde_json::to_string_pretty(&judgment).unwrap());
         }
+        // The agent sees only a coarse reason. This is where the human
+        // reads the full one.
+        ("why", _) => {
+            let events = std::fs::read_to_string(events_path()).unwrap_or_default();
+            let last = events.lines().rev().find_map(|line| {
+                let v: serde_json::Value = serde_json::from_str(line).ok()?;
+                let verdict = v.pointer("/judgment/verdict")?.as_str()?;
+                (verdict != "allow").then_some(v)
+            });
+            match last {
+                Some(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
+                None => println!("no ask or deny in the event log"),
+            }
+        }
         ("clear-taint", session) if !session.is_empty() => {
             TaintStore::open_default().clear(session).expect("clear failed");
             println!("taint cleared for {session}");
@@ -107,7 +122,7 @@ fn main() {
             println!("wrote {}", path.display());
         }
         _ => {
-            eprintln!("usage: poseidon <rules|queue|compile|report|check|clear-taint> ...");
+            eprintln!("usage: poseidon <rules|queue|compile|report|check|why|clear-taint> ...");
             std::process::exit(2);
         }
     }

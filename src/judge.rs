@@ -18,7 +18,7 @@ pub enum Verdict {
 }
 
 /// The closed set of fact meanings. The judge core sees only these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Class {
     DeniedBinary,
     Dynamic,
@@ -70,6 +70,26 @@ pub struct Judgment {
     pub verdict: Verdict,
     pub law: Option<Law>,
     pub reason: String,
+    /// The classes behind the verdict.
+    #[serde(default)]
+    pub classes: Vec<Class>,
+}
+
+impl Judgment {
+    /// The agent-facing reason. A precise reason is an oracle: probes
+    /// map the policy one error at a time. So the agent gets a coarse
+    /// line, and full detail stays in the event log. The one exception
+    /// is a syntax refusal, whose fix depends only on the command text.
+    pub fn coarse(&self) -> &'static str {
+        if self.law == Some(Law::ResidueLaw) {
+            return Law::ResidueLaw.teach();
+        }
+        match self.verdict {
+            Verdict::Allow => "allowed by policy",
+            Verdict::Ask => "needs human approval",
+            Verdict::Deny => "denied by policy",
+        }
+    }
 }
 
 /// Map one fact to its class under the policy.
@@ -170,13 +190,14 @@ pub fn judge(facts: &[Fact], policy: &Policy, tainted: bool) -> Judgment {
         Some(l) => format!("{:?}: {}", l, l.teach()),
         None => "typed and within policy".to_string(),
     };
-    Judgment { verdict, law, reason }
+    Judgment { verdict, law, reason, classes }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::parse_bash;
+    use std::path::PathBuf;
 
     fn run(cmd: &str) -> Judgment {
         judge(&parse_bash(cmd), &Policy::default(), false)
@@ -189,6 +210,55 @@ mod tests {
     #[test]
     fn plain_build_command_allows() {
         assert_eq!(run("cargo test").verdict, Verdict::Allow);
+    }
+
+    /// One bare ReadPath fact, as the hook builds it for the Read tool.
+    #[test]
+    fn read_tool_on_secret_path_asks() {
+        let fact = Fact::ReadPath(PathBuf::from("/home/eitan/.ssh/id_rsa"));
+        let j = judge(&[fact], &Policy::default(), false);
+        assert_eq!(j.verdict, Verdict::Ask);
+        assert_eq!(j.law, Some(Law::SecretReadLaw));
+    }
+
+    #[test]
+    fn write_tool_outside_workspace_asks() {
+        let fact = Fact::WritePath(PathBuf::from("/etc/hosts"));
+        let j = judge(&[fact], &Policy::default(), false);
+        assert_eq!(j.verdict, Verdict::Ask);
+        assert_eq!(j.law, Some(Law::WorkspaceLaw));
+    }
+
+    /// The agent-facing reason never names the law or the path.
+    #[test]
+    fn coarse_reason_hides_the_law() {
+        assert_eq!(run("cat ~/.ssh/id_rsa").coarse(), "needs human approval");
+        assert_eq!(
+            run_tainted("curl https://crates.io/api/v1").coarse(),
+            "denied by policy"
+        );
+    }
+
+    /// A syntax refusal keeps its fix: it depends only on the command.
+    #[test]
+    fn coarse_reason_keeps_the_syntax_fix() {
+        assert!(run("cat $(find_secret)").coarse().contains("Rewrite"));
+    }
+
+    #[test]
+    fn judgment_carries_classes() {
+        let j = run("cat ~/.ssh/id_rsa");
+        assert!(j.classes.contains(&Class::SecretRead));
+        let j = run("cargo test");
+        assert!(!j.classes.contains(&Class::SecretRead));
+    }
+
+    #[test]
+    fn inline_python_asks_and_script_file_allows() {
+        let j = run("python3 -c 'import os'");
+        assert_eq!(j.verdict, Verdict::Ask);
+        assert_eq!(j.law, Some(Law::ResidueLaw));
+        assert_eq!(run("python3 script.py").verdict, Verdict::Allow);
     }
 
     #[test]

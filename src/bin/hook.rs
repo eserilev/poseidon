@@ -1,5 +1,6 @@
 //! Claude Code PreToolUse hook. It reads the hook event on stdin, judges
-//! Bash commands, and answers with a permission decision on stdout.
+//! Bash commands and the file tools (Read, Glob, Write, Edit), and
+//! answers with a permission decision on stdout.
 //!
 //! The flow for one call:
 //! 1. Parse the command into facts. Judge under the effective policy
@@ -8,20 +9,22 @@
 //! 3. Compile each returned row: tightening rows apply at once,
 //!    loosening rows go to the approval queue, and an AllowCall row
 //!    grants an allow only inside the safe envelope.
-//! 4. Re-judge, resolve, emit the event, answer.
+//! 4. Re-judge, resolve, emit the event, answer. The answer carries a
+//!    coarse reason; full detail goes to the event log only.
 //!
 //! Extra commands:
 //!   poseidon-hook check '<command>'          judge one command
 //!   poseidon-hook clear-taint <session-id>   clear session taint
 
-use poseidon::judge::{classify_all, in_envelope, judge, Verdict};
+use poseidon::facts::Fact;
+use poseidon::judge::{classify_all, in_envelope, judge, Class, Verdict};
 use poseidon::parse::parse_bash;
-use poseidon::redact::redact;
 use poseidon::rows::{disposition, effective_policy, teach, Disposition, Row, Store};
 use poseidon::taint::TaintStore;
 use poseidon::{event, remote, Policy};
 use serde_json::{json, Value};
 use std::io::Read;
+use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -53,14 +56,38 @@ fn run_hook() {
     let Ok(event): Result<Value, _> = serde_json::from_str(&input) else {
         return;
     };
-    if event.get("tool_name").and_then(Value::as_str) != Some("Bash") {
-        return;
-    }
-    let Some(command) = event
-        .pointer("/tool_input/command")
-        .and_then(Value::as_str)
-    else {
-        return;
+    // The file tools carry a structured path, so they need no parser.
+    let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    let facts = match tool {
+        "Bash" => {
+            let Some(command) = event
+                .pointer("/tool_input/command")
+                .and_then(Value::as_str)
+            else {
+                return;
+            };
+            parse_bash(command)
+        }
+        "Read" | "Glob" => {
+            let Some(path) = event
+                .pointer("/tool_input/file_path")
+                .or_else(|| event.pointer("/tool_input/path"))
+                .and_then(Value::as_str)
+            else {
+                return;
+            };
+            vec![Fact::ReadPath(PathBuf::from(path))]
+        }
+        "Write" | "Edit" => {
+            let Some(path) = event
+                .pointer("/tool_input/file_path")
+                .and_then(Value::as_str)
+            else {
+                return;
+            };
+            vec![Fact::WritePath(PathBuf::from(path))]
+        }
+        _ => return,
     };
     let session = event
         .get("session_id")
@@ -74,7 +101,6 @@ fn run_hook() {
     let base = Policy::load(None);
     let policy = effective_policy(base.clone(), &rules.list());
 
-    let facts = parse_bash(command);
     let mut judgment = judge(&facts, &policy, tainted);
 
     // The ask channel: the remote supervisor answers with rows.
@@ -126,7 +152,7 @@ fn run_hook() {
     }
 
     // A secret read that survives judgment taints the session.
-    if judgment.verdict != Verdict::Deny && judgment.reason.contains("SecretRead") {
+    if judgment.verdict != Verdict::Deny && judgment.classes.contains(&Class::SecretRead) {
         let _ = taint.mark(session, "secret path read");
     }
 
@@ -137,13 +163,13 @@ fn run_hook() {
         Verdict::Ask => "ask",
         Verdict::Deny => "deny",
     };
-    // The reason quotes no command text. Redaction guards the seam anyway.
-    let (safe_reason, _) = redact(&judgment.reason);
+    // The agent gets the coarse reason. Full detail is in the event log:
+    // `poseidon why` prints it.
     let output = json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": decision,
-            "permissionDecisionReason": safe_reason,
+            "permissionDecisionReason": judgment.coarse(),
         }
     });
     println!("{output}");

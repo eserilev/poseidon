@@ -41,6 +41,13 @@ pub fn enrich(facts: Vec<Fact>, policy: &Policy) -> Vec<Fact> {
                     out.push(Fact::Dynamic { binary });
                     continue;
                 }
+                // An interpreter with -c or -e runs inline code.
+                if policy.interpreter_binaries.iter().any(|b| *b == binary)
+                    && args.iter().any(|a| a == "-c" || a == "-e")
+                {
+                    out.push(Fact::Dynamic { binary });
+                    continue;
+                }
                 if policy.net_binaries.iter().any(|b| *b == binary) {
                     out.push(Fact::Outbound {
                         binary: binary.clone(),
@@ -329,6 +336,21 @@ mod tests {
         let policy = Policy::default();
         let facts = enrich(parse("bash -c 'rm -rf /'"), &policy);
         assert!(facts.iter().any(|f| matches!(f, Fact::Dynamic { .. })));
+    }
+
+    #[test]
+    fn interpreter_with_inline_code_is_dynamic() {
+        let policy = Policy::default();
+        let facts = enrich(parse("python3 -c 'print(1)'"), &policy);
+        assert!(facts.iter().any(|f| matches!(f, Fact::Dynamic { .. })));
+    }
+
+    #[test]
+    fn interpreter_with_script_file_stays_typed() {
+        let policy = Policy::default();
+        let facts = enrich(parse("python3 script.py"), &policy);
+        assert!(!facts.iter().any(|f| matches!(f, Fact::Dynamic { .. })));
+        assert!(facts.iter().any(|f| matches!(f, Fact::Exec { .. })));
     }
 
     #[test]

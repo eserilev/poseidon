@@ -16,6 +16,10 @@ pub struct Policy {
     /// These binaries run their input as shell. The parser cannot see
     /// through them.
     pub dynamic_binaries: Vec<String>,
+    /// These binaries run inline code when `-c` or `-e` is present.
+    /// Absent in old files.
+    #[serde(default = "default_interpreters")]
+    pub interpreter_binaries: Vec<String>,
     /// These binaries reach the network.
     pub net_binaries: Vec<String>,
     /// Outbound calls to these hosts are known-good.
@@ -38,6 +42,12 @@ impl Default for Policy {
                 "~/.gnupg".into(),
                 "~/.config/gh".into(),
                 "~/.netrc".into(),
+                // Poseidon's own state. This is a speed bump, not a fix:
+                // an interpreter reads the log with no visible path. The
+                // uid split is the real fix (README, open holes).
+                "~/.cache/poseidon".into(),
+                "~/.local/share/poseidon".into(),
+                "~/.config/poseidon".into(),
             ],
             secret_basenames: vec![".env".into(), "id_rsa".into(), "id_ed25519".into()],
             denied_binaries: vec![
@@ -45,6 +55,9 @@ impl Default for Policy {
                 "reboot".into(),
                 "mkfs".into(),
                 "dd".into(),
+                // The admin CLI. Name-based, so a copy or a rename walks
+                // past it. A speed bump only (README, open holes).
+                "poseidon".into(),
             ],
             dynamic_binaries: vec![
                 "eval".into(),
@@ -55,6 +68,7 @@ impl Default for Policy {
                 "env".into(),
                 "sudo".into(),
             ],
+            interpreter_binaries: default_interpreters(),
             net_binaries: vec![
                 "curl".into(),
                 "wget".into(),
@@ -146,6 +160,16 @@ impl Policy {
         sidecar.push(".sha256");
         std::fs::write(Path::new(&sidecar), hex)
     }
+}
+
+fn default_interpreters() -> Vec<String> {
+    vec![
+        "python".into(),
+        "python3".into(),
+        "node".into(),
+        "ruby".into(),
+        "perl".into(),
+    ]
 }
 
 /// True when no `.sha256` file exists, or when the policy text hashes to

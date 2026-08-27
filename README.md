@@ -1,8 +1,8 @@
 # Poseidon
 
 A deterministic supervisor for coding agents. It parses each shell
-command, judges it against a policy table, and redacts secrets. No LLM
-sits in the decision path.
+command, judges it and each file-tool path against a policy table, and
+redacts secrets. No LLM sits in the decision path.
 
 Three rules:
 
@@ -18,9 +18,11 @@ Three rules:
 1. **Parse** (`parse.rs`). A bash AST (tree-sitter) becomes typed facts:
    which binary runs, which paths it reads or writes, which host it
    contacts. Unknown syntax, `$(...)`, variables, and `eval` become
-   `Untyped` facts.
+   `Untyped` facts. Inline interpreter code (`python3 -c`, `node -e`)
+   becomes `Dynamic`; a script file stays typed.
 2. **Judge** (`judge.rs`). A pure function maps the facts to `allow`,
-   `ask`, or `deny`. Each refusal names a law and the fix.
+   `ask`, or `deny`. Each refusal names a law and the fix, into the
+   event log. The agent sees a coarse reason (see Asymmetric detail).
 3. **Rows** (`rows.rs`). A remote supervisor answers an `ask` with
    proposal rows. Tightening rows (deny a host, mark a path secret,
    taint a session) apply at once. Loosening rows (allow a host, clear
@@ -52,6 +54,18 @@ benign or a plain outbound call. No secret read, no taint, no opaque
 syntax, no outside write, nothing denied. Only there does an `AllowCall`
 row take effect. The worst a wrong allow does there is fetch a page.
 
+## Asymmetric detail
+
+A precise deny reason is an oracle: an injected agent maps the policy
+one probe at a time, and "that path is secret" marks the path as worth
+stealing. So error detail is asymmetric by design. The agent gets a
+coarse line: "denied by policy" or "needs human approval". The one
+exception is a syntax refusal, whose fix line depends only on the
+command text the agent already has. Full detail — law, facts, paths —
+stays in the local event log; `poseidon why` prints the last ask or
+deny. The cost: the agent self-corrects on syntax only. A human answers
+the rest.
+
 ## Proofs
 
 `cargo test` checks each law over its full input domain. `cargo kani`
@@ -74,7 +88,7 @@ proves the same properties:
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Read|Glob|Write|Edit",
         "hooks": [
           { "type": "command", "command": "/path/to/poseidon-hook" }
         ]
@@ -97,6 +111,7 @@ poseidon queue reject <id>
 poseidon compile <path>          # write the policy table and its hash
 poseidon report [path]           # HTML report: verdicts, hosts, rules
 poseidon check '<command>'
+poseidon why                     # full detail of the last ask or deny
 poseidon clear-taint <session>
 ```
 
@@ -124,9 +139,33 @@ Files: policy at `~/.config/poseidon/policy.toml`; rules and queue under
   Loops, functions, and expansions escalate by design.
 - Host extraction covers URLs and `user@host` forms only.
 - Taint is per session, not per value.
-- Only the Bash tool is judged. File tools pass through.
+- The judged tools are Bash, Read, Glob, Write, and Edit. Other tools
+  pass through.
 - The facts come from arguments. A binary can read files the parser
   does not see. Taint covers part of that gap; a sandbox tier is the
   full answer.
 - The `.sha256` sidecar is an integrity check, not a signature. Real
   signing is a follow-up.
+
+## Open holes
+
+These are known and not yet fixed. The tool does not hide them.
+
+- **The event log is inside the blast radius.** The agent has a shell on
+  the same machine. `cat ~/.cache/poseidon/events.jsonl` hands over the
+  full deny detail in one read, cheaper than probing. The default table
+  marks the state dirs secret and denies the `poseidon` binary, but both
+  are name- and path-based, so an interpreter with inline code
+  (`python3 -c "open(...).read()"`) walks past both. The real fix is a
+  uid split: the log owned by another uid at mode 0600, outside what the
+  sandbox mounts. Open.
+- **Allow-versus-not is a one-bit oracle.** Coarse messages shrink the
+  leak per probe, not the channel. Retry is the channel, and one bit per
+  probe binary-searches the policy. The fix is a probe budget: N
+  non-allow verdicts in a session become a fact that taints the session.
+  A human clears the taint. Not built.
+- **Static approximation stops at the trust boundary too.** The two
+  holes above are the round-one limit — the parser sees argument text,
+  not runtime behavior — reappearing inside poseidon's own files. The
+  same limit applies everywhere else. This is the argument for
+  containment over parsing as the base layer.
