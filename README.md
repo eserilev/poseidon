@@ -8,8 +8,10 @@ Three rules:
 
 1. Input the parser cannot type escalates. It never passes as safe.
 2. A deterministic deny is final.
-3. An outside judge (LLM or human) sends policy rows, not opinions. A
-   row must tighten policy. Only a human loosens.
+3. An outside judge (LLM or human) sends policy rows, not opinions.
+   Tightening rows apply at once. An `AllowCall` row loosens one call,
+   and only inside the safe envelope. A row that loosens standing
+   policy waits for a human.
 
 ## How it works
 

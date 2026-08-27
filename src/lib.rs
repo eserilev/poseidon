@@ -8,7 +8,8 @@
 //! Three rules:
 //! - Input the parser cannot type escalates. It never passes as safe.
 //! - A deterministic deny is final.
-//! - An outside judge (LLM or human) can only tighten a verdict.
+//! - An outside judge tightens freely. It loosens one call only inside
+//!   the safe envelope. It never loosens standing policy; a human does.
 
 pub mod event;
 pub mod facts;
