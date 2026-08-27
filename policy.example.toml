@@ -1,0 +1,21 @@
+# Poseidon policy. Copy to ~/.config/poseidon/policy.toml and edit.
+# Values here are examples, for example the workspace path.
+
+workspace = "/home/eitan/Documents/Code"
+
+secret_prefixes = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc"]
+secret_basenames = [".env", "id_rsa", "id_ed25519"]
+
+denied_binaries = ["shutdown", "reboot", "mkfs", "dd"]
+dynamic_binaries = ["eval", "sh", "bash", "zsh", "xargs", "env", "sudo"]
+net_binaries = ["curl", "wget", "ssh", "scp", "nc", "rsync", "git"]
+
+allowed_hosts = [
+  "github.com",
+  "raw.githubusercontent.com",
+  "crates.io",
+  "static.crates.io",
+  "index.crates.io",
+]
+
+denied_hosts = []

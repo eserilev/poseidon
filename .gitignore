@@ -1,0 +1,16 @@
+# Build output
+/target
+
+# Local runtime state. Never commit judged events, rules, or taint marks.
+*.jsonl
+poseidon-report.html
+
+# Local policy and its hash stay per machine.
+policy.toml
+policy.toml.sha256
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
